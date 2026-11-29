@@ -1,8 +1,9 @@
-// Search driver: several viewing orientations, phase-1/phase-2 search under
-// fixed work budgets, verification of every candidate, then local shortening.
-// Revision note: the search budgets are node counters, not elapsed-time checks.
-// Revision note: a quick pass over six views is followed by one deeper pass.
-// All budgets are node counters (never the clock), so runs are deterministic.
+// Search driver: one fast two-phase pass per viewing orientation, verification
+// of every candidate, then local shortening. Work budgets are node counters,
+// Revision note: the fast pass keeps six views but no second deep search.
+// Revision note: phase-1 stops at depth 11 and the fallback is used only if needed.
+// never wall-clock checks, so repeated runs are deterministic.
+// This is the speed-tuned revision: no second deep pass, phase-1 depth capped at 11.
 
 import { Cube, cubeFromFacelets, makeScratch, turnCube, undoCube } from './faces.js';
 import { MOVE_COUNT, FACE_OF } from './moves.js';
@@ -16,8 +17,10 @@ import {
 } from './coords.js';
 import { ORIENTATIONS, rotateFacelets, mapMovesBack } from './rotate.js';
 
-const QUICK = { p1NodeLimit: 800000, p1SolutionLimit: 200, p2NodeLimit: 800000, p2CallLimit: 120 };
-const DEEP = { p1NodeLimit: 10000000, p1SolutionLimit: 5000, p2NodeLimit: 10000000, p2CallLimit: 5000 };
+const FAST = { p1NodeLimit: 600000, p1SolutionLimit: 150, p2NodeLimit: 600000, p2CallLimit: 100 };
+const FALLBACK = { p1NodeLimit: 3000000, p1SolutionLimit: 800, p2NodeLimit: 3000000, p2CallLimit: 800 };
+const PHASE1_DEPTH = 11;
+const INITIAL_LENGTH = 30;
 
 /** Merge neighbouring turns on the same face (used after every local change). */
 function cancelAdjacent(moves) {
@@ -125,9 +128,8 @@ function shortenSolution(candidate, facelets) {
   return verifySolution(facelets, cur) ? cur : candidate;
 }
 
-/** One two-phase search from a given facelet view. `initialLength` is the
- *  length to beat; the returned move list (if any) is in that view's notation. */
-function searchFrom(facelets, limits, initialLength) {
+/** One two-phase search from a facelet view; moves are returned in that view's notation. */
+function searchFrom(facelets, limits, initialLength, maxDepth) {
   const budget = {
     p1Nodes: 0, p1NodeLimit: limits.p1NodeLimit,
     p1Solutions: 0, p1SolutionLimit: limits.p1SolutionLimit,
@@ -140,7 +142,7 @@ function searchFrom(facelets, limits, initialLength) {
   enumeratePhase1(cubeFromFacelets(facelets), (state, path, phase1Length) => {
     if (budget.p2Calls >= budget.p2CallLimit) return;
     budget.p2Calls++;
-    const maxTotal = Math.min(bestLength - 1, 26);
+    const maxTotal = Math.min(bestLength - 1, 30);
     const phase2 = solvePhase2(state, maxTotal - phase1Length, budget);
     if (phase2 === null) return;
     const candidate = Array.from(path.subarray(0, phase1Length)).concat(Array.from(phase2));
@@ -148,7 +150,7 @@ function searchFrom(facelets, limits, initialLength) {
       best = candidate;
       bestLength = candidate.length;
     }
-  }, budget, 12);
+  }, budget, maxDepth);
   return best;
 }
 
@@ -156,27 +158,12 @@ function searchFrom(facelets, limits, initialLength) {
 export function solveCube(facelets) {
   let best = null;
   let bestLength = Infinity;
-  const ranked = [];
 
   for (const orientation of ORIENTATIONS) {
     const rotated = rotateFacelets(facelets, orientation);
-    const found = searchFrom(rotated, QUICK, 26);
+    const found = searchFrom(rotated, FAST, INITIAL_LENGTH, PHASE1_DEPTH);
     if (found === null) continue;
     const original = mapMovesBack(found, orientation);
-    if (!verifySolution(facelets, original)) continue;
-    ranked.push({ orientation, length: original.length });
-    if (original.length < bestLength) {
-      best = original;
-      bestLength = original.length;
-    }
-  }
-
-  ranked.sort((a, b) => a.length - b.length);
-  for (const entry of ranked.slice(0, 1)) {
-    const rotated = rotateFacelets(facelets, entry.orientation);
-    const found = searchFrom(rotated, DEEP, bestLength);
-    if (found === null) continue;
-    const original = mapMovesBack(found, entry.orientation);
     if (verifySolution(facelets, original) && original.length < bestLength) {
       best = original;
       bestLength = original.length;
@@ -184,7 +171,7 @@ export function solveCube(facelets) {
   }
 
   if (best === null) {
-    const fallback = searchFrom(facelets, DEEP, 30);
+    const fallback = searchFrom(facelets, FALLBACK, 30, 12);
     if (fallback === null) throw new Error('no two-phase solution found within budget');
     best = fallback;
   }
